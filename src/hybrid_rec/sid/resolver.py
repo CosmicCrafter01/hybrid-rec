@@ -12,10 +12,19 @@
 拿不到答案,就没法照着答案挑。碰撞的代价因此老老实实压在 generative 一侧,
 这正是它该待的地方 —— 碰撞是语义 ID 方案的固有成本,不该在评测口径里被藏掉。
 
+history 是合法输入,target 不是
+------------------------------
+`resolve()` 可接受 `history`(用户过去的 item 序列)—— 这**不违反**"不看 target"的协议。
+history 是用户**已知的过去**,target 是**要预测的未来答案**,两者有本质区别:用 history
+消歧是任何线上系统都会做的事,用 target 消歧是照答案作弊。`cooccurrence` 策略用 history,
+其余策略忽略它。签名里永远没有 target。
+
 策略
 ----
 - ``random``:组内均匀随机(受 seed 控制,可复现)。期望命中概率 1/g,是碰撞代价的**无偏估计**;
 - ``popularity``:组内按训练集热度取 top。一个真实系统会做的事,也是默认策略;
+- ``cooccurrence``:用 item-item 协同共现在组内挑与用户历史行为最相关的 item。信号**正交于
+  content**(context resolver 用 content 失败后的替代);无协同信号时回退 popularity;
 - ``strict``:g>1 直接判无法解析(返回 -1)。**诊断模式**,不是线上策略 ——
   它回答"如果完全不猜,还剩多少",用来给碰撞代价定上界。
 """
@@ -25,9 +34,11 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from hybrid_rec.sid.cooccurrence import CooccurrenceIndex
+
 Codes = Tuple[int, ...]
 
-STRATEGIES = ("popularity", "random", "strict")
+STRATEGIES = ("popularity", "random", "cooccurrence", "strict")
 
 # 无法解析时的哨兵。与 Retriever 契约的补位哨兵一致 —— 评测视其为未命中。
 UNRESOLVED = -1
@@ -51,27 +62,32 @@ class SIDResolver:
         popularity: Optional[np.ndarray] = None,
         strategy: str = "popularity",
         seed: int = 0,
+        cooccurrence: Optional[CooccurrenceIndex] = None,
     ) -> None:
         if strategy not in STRATEGIES:
             raise ValueError(f"未知 strategy: {strategy!r}。可用:{', '.join(STRATEGIES)}")
         codes = np.asarray(sid_codes, dtype=np.int64)
         if codes.ndim != 2:
             raise ValueError(f"sid_codes 必须为二维 (n_items, n_levels),实际 ndim={codes.ndim}")
-        if strategy == "popularity" and popularity is None:
-            raise ValueError("strategy='popularity' 必须提供 popularity(且只能从训练集统计)")
+        # popularity 与 cooccurrence 都需要热度:前者直接用,后者作无协同信号时的回退
+        if strategy in ("popularity", "cooccurrence") and popularity is None:
+            raise ValueError(f"strategy={strategy!r} 必须提供 popularity(且只能从训练集统计)")
+        if strategy == "cooccurrence" and cooccurrence is None:
+            raise ValueError("strategy='cooccurrence' 必须提供 cooccurrence 索引")
 
         self.strategy = strategy
         self.n_items = int(codes.shape[0])
         self.n_levels = int(codes.shape[1])
         self._rng = np.random.default_rng(seed)
         self._seed = int(seed)
+        self.cooccurrence = cooccurrence
 
         groups: Dict[Codes, List[int]] = {}
         for item_id, row in enumerate(codes):
             groups.setdefault(tuple(int(x) for x in row), []).append(item_id)
 
-        # popularity 策略下预排序:组内热度降序,解析即取首个,O(1)
-        if strategy == "popularity":
+        # popularity / cooccurrence 都按热度预排:前者解析即取首个,后者作回退顺序
+        if strategy in ("popularity", "cooccurrence"):
             pop = np.asarray(popularity, dtype=np.float64)
             if len(pop) != self.n_items:
                 raise ValueError(f"popularity 长度 {len(pop)} 与 item 数 {self.n_items} 不一致")
@@ -85,25 +101,44 @@ class SIDResolver:
         """该 SID 的碰撞组大小 g。不在目录中返回 0。"""
         return len(self._groups.get(tuple(int(x) for x in sid), ()))
 
-    def resolve(self, sid: Sequence[int]) -> int:
+    def resolve(self, sid: Sequence[int], history: Optional[Sequence[int]] = None) -> int:
         """把一个 SID 解析为 item id。解析不了返回 `UNRESOLVED`(-1)。
 
-        注意签名:**没有 target 参数**,也不会有。见模块 docstring。
+        注意签名:有 `history`(合法输入),但**没有 target 参数**,也不会有。见模块 docstring ——
+        history 是用户已知的过去,target 是要预测的答案,前者可用、后者禁止。
         """
         group = self._groups.get(tuple(int(x) for x in sid))
         if not group:
             return UNRESOLVED                      # 非法 SID(约束解码下不应出现)
         if len(group) == 1:
-            return int(group[0])                   # 无碰撞,三种策略在此一致
+            return int(group[0])                   # 无碰撞,所有策略在此一致
         if self.strategy == "strict":
             return UNRESOLVED                      # 诊断模式:不猜
         if self.strategy == "popularity":
             return int(group[0])                   # 已按热度降序预排
+        if self.strategy == "cooccurrence":
+            return self._resolve_cooccurrence(group, history)
         return int(self._rng.choice(group))        # random
 
-    def resolve_many(self, sids: Sequence[Sequence[int]]) -> List[int]:
-        """批量解析,保持顺序。重复 SID 会被各自独立解析(random 下可能落到不同 item)。"""
-        return [self.resolve(s) for s in sids]
+    def _resolve_cooccurrence(self, group: List[int], history: Optional[Sequence[int]]) -> int:
+        """用协同共现在组内挑与历史最相关的 item;无信号则回退 popularity(组已按热度预排)。"""
+        if history is not None:
+            hist = np.asarray(history, dtype=np.int64)
+            if hist.size > 0:
+                scores = [self.cooccurrence.score(item, hist) for item in group]
+                best = max(scores)
+                if best > 0.0:
+                    # 平分时取组内更热的(group 已按热度降序),保证可复现
+                    return int(group[int(np.argmax(scores))])
+        return int(group[0])                       # 回退:无历史 / 无协同信号 → 最热
+
+    def resolve_many(
+        self, sids: Sequence[Sequence[int]], histories: Optional[Sequence[Sequence[int]]] = None
+    ) -> List[int]:
+        """批量解析,保持顺序。histories 提供时逐条传入(cooccurrence 策略用)。"""
+        if histories is None:
+            return [self.resolve(s) for s in sids]
+        return [self.resolve(s, h) for s, h in zip(sids, histories)]
 
     def reset(self) -> None:
         """重置随机状态。同一 resolver 跑两轮评测时调用,保证两轮可比。"""

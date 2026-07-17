@@ -257,10 +257,11 @@ class GenerativeRetriever(Retriever):
             illegal += sum(1 for s in topk_sids if not self.trie.is_legal(s))
 
             seen_hist = set(int(x) for x in hist[row_i]) if self.exclude_history else set()
+            row_hist = hist[row_i]                 # 传给 resolver(合法输入,非 target),cooccurrence 策略用
             items: List[int] = []
             scores: List[float] = []
             for rank, sid in enumerate(cands):
-                item = self.resolver.resolve(sid)
+                item = self.resolver.resolve(sid, history=row_hist)
                 if item == UNRESOLVED:
                     continue          # strict resolver 拒绝猜 / 非法 SID:该位作废,不补真 item
                 if item in seen_hist:
@@ -328,8 +329,9 @@ class GenerativeRetriever(Retriever):
             target_sid = tuple(int(x) for x in self.sid_codes[t])
             if target_sid in sid_cands[i][:k]:
                 sid_hits += 1
-                # resolver 看不到 target:它按策略从组里挑,我们拿它挑的和 target 比。
-                if self.resolver.resolve(target_sid) == t:
+                # resolver 看不到 target:它按策略(可用 history)从组里挑,我们拿它挑的和 target 比。
+                # history 必须传 —— 否则 cooccurrence 策略拿不到历史、退回 popularity,测不出它的效果。
+                if self.resolver.resolve(target_sid, history=hist[i]) == t:
                     resolver_correct += 1
 
         sid_recall = sid_hits / n if n else float("nan")
