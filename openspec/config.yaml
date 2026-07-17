@@ -1,0 +1,27 @@
+schema: spec-driven
+
+context: |
+  Tech stack: Python 3.9+, numpy, scipy, torch, pyyaml, pytest
+  项目: 融合稠密检索与生成式召回的商品推荐系统(Amazon Reviews / Beauty 类目)
+
+  两路召回:
+  - dense:双塔编码 item 内容 + 用户历史,在稠密空间近邻检索
+  - generative:RQ-VAE 把 item 量化成多级语义 ID(SID),自回归生成 SID,
+    trie 约束在合法 SID 前缀空间内解码,再由 resolver 把 SID 解析到 item
+
+  独立于 rokyky/semantic-id-audit(SIDA)。SIDA 是语义 ID 的离线诊断工具,
+  本项目是被诊断的下游系统。二者靠实验对照关联,不靠代码依赖 —— 部分模块
+  (RQ-VAE / SIDTrie / Amazon 数据链路)由 SIDA 抄来并改写,改写后不再同步。
+
+  纪律(来自 SIDA 审计的教训,不可退让):
+  - 无法测量的量报 NaN,绝不报 0.0 —— "没测"不能被读成"没问题"
+  - 派生列不得与被解释变量一起进相关性表(自指污染)
+  - 文档不得超前于实现;未实现的能力不写进 docstring 的"协议"
+  - 任何对外数字必须自证其协议(如解码是否加约束),不同协议的数字不得混表
+
+rules:
+  proposal:
+    - 必须有 Non-Goals 段
+    - 不得宣称未经实测的效果;机制与效果分开陈述
+  tasks:
+    - 每个任务可在 2 小时内完成

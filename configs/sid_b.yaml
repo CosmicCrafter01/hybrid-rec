@@ -1,0 +1,33 @@
+# SIDA 离线诊断判「差」的 SID 配置。
+#
+# 与 sid_a 的差异刻意集中在码本容量与坍缩抑制上,其余超参保持一致 ——
+# 对照实验只允许一个自变量族变动,否则差异归因不了。
+name: sid_b
+sida_verdict: bad
+verdict_basis: >
+  小码本 + 关闭 kmeans 冷启:codebook_size=32 使三级解码空间仅 32^3≈3.3e4,
+  在 Beauty 万级 item 下碰撞率显著抬升,大量 item 挤进同一 SID;
+  随机初始化码本加剧坍缩,使实际可用码数远低于名义 32,碰撞进一步恶化。
+  预期表现:碰撞率高、前缀歧义重、可解码唯一性差。
+  注:上述为离线诊断的预期依据,**尚未**经本仓库下游实验验证。
+
+rqvae:
+  codebook_size: 32
+  n_levels: 3
+  latent_dim: 32
+  hidden: 64
+  commitment: 0.25
+  identity_encoder: false
+  kmeans_init: false      # 关闭冷启 → 坍缩
+  epochs: 50
+  lr: 0.01
+  seed: 42
+
+generator:
+  embed_dim: 64
+  hidden_dim: 128
+  n_layers: 2
+  epochs: 30
+  lr: 0.001
+  beam_width: 10
+  seed: 0

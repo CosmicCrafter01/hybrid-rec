@@ -1,0 +1,32 @@
+# SIDA 离线诊断判「好」的 SID 配置。
+#
+# sida_verdict 是**预判**,不是结果。下游是否验证了它,由实验报告回答 ——
+# 配置文件无权宣称自己是对的。系统也不得据此调整评测或排序。
+name: sid_a
+sida_verdict: good
+verdict_basis: >
+  甜点区配置:码本适中(256)使解码空间(256^3≈1.7e7)不至于把合法 SID 稀释到
+  beam 找不到的程度;三级残差在 Beauty 类目下碰撞率与前缀歧义均在可接受区间;
+  kmeans 冷启抑制码本坍缩,使名义 codebook_size 接近真实容量。
+  注:上述为离线诊断的预期依据,**尚未**经本仓库下游实验验证。
+
+rqvae:
+  codebook_size: 256
+  n_levels: 3
+  latent_dim: 32
+  hidden: 64
+  commitment: 0.25
+  identity_encoder: false
+  kmeans_init: true
+  epochs: 50
+  lr: 0.01
+  seed: 42
+
+generator:
+  embed_dim: 64
+  hidden_dim: 128
+  n_layers: 2
+  epochs: 30
+  lr: 0.001
+  beam_width: 10
+  seed: 0

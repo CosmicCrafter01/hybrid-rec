@@ -1,0 +1,14 @@
+name: hybrid-rec-foundation
+version: 0.1.0
+status: draft
+domain: retrieval
+summary: |
+  建立"融合稠密检索与生成式召回"系统的地基:统一的 item-level 检索契约与全库评测协议,
+  两路召回(dense 双塔 / generative SID+trie 约束解码)各自可独立跑通并在**同一把尺子**下比较。
+
+  地基的核心不是任一路召回,而是那把尺子:两路若评测口径不同,后续的融合与消融
+  全部不可解释。因此本变更先钉死 Retriever 契约(输入用户历史,输出 item id 排序列表)
+  与全库评测协议(全 catalog 排名,不做采样负例近似),再让两路去实现它。
+
+  SID 配置 A/B(SIDA 判"好"的 vs 判"差"的)在本变更内落成配置文件与注册表,
+  使"离线诊断能筛配置"这一主张在后续变更中可被下游实验证伪。
