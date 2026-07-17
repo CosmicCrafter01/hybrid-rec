@@ -287,3 +287,60 @@ class GenerativeRetriever(Retriever):
                 "exclude_history": self.exclude_history,
             },
         )
+
+    @torch.no_grad()
+    def diagnose(self, histories: np.ndarray, targets: np.ndarray, k: int = 10) -> dict:
+        """诊断旁路 —— 拆解 generative 的 Recall 损失来自哪一环。
+
+        **这不是契约方法。** `retrieve()` 永远不含 target;`diagnose()` 明确接受 target,
+        只用于离线分析,绝不参与线上召回。resolver 本身仍看不到 target —— 这里是诊断层
+        拿 resolver 的**输出**与 target 比对,而不是把 target 喂进 resolver。
+
+        拆解逻辑:generative 的 item Recall 损失只可能来自两处 ——
+        (a) 生成器没把 target 的 SID 生成出来;或 (b) 生成对了 SID,但 resolver 从该 SID 的
+        碰撞组里挑错了 item。两者对应下面两个数,直接决定"修码本坍缩" vs "加强生成器"的方向:
+        若 resolver_precision 是主瓶颈(碰撞率高时如此),主攻码本;若 sid_recall 才是瓶颈,
+        才需要更大的生成器。
+
+        返回
+        ----
+        - ``sid_recall_at_k``:target 的 SID 出现在 beam 前 k 个 SID 候选里的比例(生成器能力);
+        - ``resolver_precision``:在 SID 命中的 query 里,resolver 挑对 target 的**条件**比例
+          (碰撞的代价);SID 未命中的 query 不计入分母;
+        - ``implied_item_recall`` = sid_recall × resolver_precision:应 ≈ 实际 item Recall@k,
+          作自洽校验。因 item 去重 / exclude_history 口径,可能有微小差异 —— 差太多说明诊断或
+          评测有 bug;
+        - 支撑计数 ``n_queries`` / ``n_sid_hit``。
+        """
+        hist = np.asarray(histories, dtype=np.int64)
+        tgt = np.asarray(targets, dtype=np.int64)
+        if hist.shape[0] != tgt.shape[0]:
+            raise ValueError(f"histories 与 targets 行数不一致:{hist.shape[0]} vs {tgt.shape[0]}")
+        beam_width = max(k, self.cfg.beam_width)
+        sid_cands = self._generate_sids(hist, beam_width=beam_width)
+        self.resolver.reset()   # random 策略下保证诊断可复现;popularity 无随机性,reset 无副作用
+
+        n = int(tgt.shape[0])
+        sid_hits = 0
+        resolver_correct = 0
+        for i in range(n):
+            t = int(tgt[i])
+            target_sid = tuple(int(x) for x in self.sid_codes[t])
+            if target_sid in sid_cands[i][:k]:
+                sid_hits += 1
+                # resolver 看不到 target:它按策略从组里挑,我们拿它挑的和 target 比。
+                if self.resolver.resolve(target_sid) == t:
+                    resolver_correct += 1
+
+        sid_recall = sid_hits / n if n else float("nan")
+        resolver_precision = resolver_correct / sid_hits if sid_hits else float("nan")
+        # implied = sid_recall * resolver_precision = resolver_correct / n(数学等价,免除零)
+        implied = resolver_correct / n if n else float("nan")
+        return {
+            "sid_recall_at_k": sid_recall,
+            "resolver_precision": resolver_precision,
+            "implied_item_recall": float(implied),
+            "n_queries": n,
+            "n_sid_hit": sid_hits,
+            "k": k,
+        }
