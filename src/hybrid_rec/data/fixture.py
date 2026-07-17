@@ -66,14 +66,18 @@ def make_amazon_fixture(
     - 部分 item metadata 缺失,用于验证缺失处理路径。
     """
     rng = np.random.default_rng(seed)
-    dtype = [("user_id", "i8"), ("item_id", "i8"), ("ts", "i8")]
+    # user_id 用**字符串**,与真实 Amazon 的 reviewerID 同型。
+    # 这不是装饰:fixture 的全部价值在于它走的是真实数据会走的那条路。曾经这里用 i8,
+    # 于是 build_sequence_dataset 里的 int(user_id) 一路绿灯,真实数据一跑就炸 ——
+    # 一个不忠实的 fixture 只提供虚假的安全感。
+    dtype = [("user_id", "U64"), ("item_id", "i8"), ("ts", "i8")]
     rows = []
     for u in range(n_users):
         items = rng.integers(0, n_items, size=interactions_per_user)
         # 每个用户的时间戳互不重叠地散布,避免同 ts 导致排序不稳定
         ts = np.sort(rng.choice(10_000, size=interactions_per_user, replace=False))
         for k in range(interactions_per_user):
-            rows.append((int(u), int(items[k]), int(ts[k])))
+            rows.append((f"U{u:05d}", int(items[k]), int(ts[k])))
     interactions = np.array(rows, dtype=dtype)
     interactions = np.sort(interactions, order="ts", kind="stable")
 

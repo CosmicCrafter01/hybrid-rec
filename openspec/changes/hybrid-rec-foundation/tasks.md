@@ -61,9 +61,34 @@
 - [x] 10.1 全量测试绿(46 passed)
 - [x] 10.2 首次提交
 
+## 11. 真实数据链路(脚本已就绪,数据未下载)
+- [x] 11.1 `scripts/prepare_amazon.py`:原始 reviews gz → data/cache/
+      - **改写点**:删 `--split-seed`(时间切分无随机性,是假旋钮)
+      - **改写点**:`--count-scope` 默认改 `all`(通行 5-core 定义;SIDA 默认 train
+        会把 train 期交互不足的 item 整个踢出 catalog)
+      - **新增** `--split-mode`:`leave_one_out`(默认,文献通行) / `global_temporal`(严格无穿越)
+      - 先过滤 item 再切分(反了会让 leave_one_out 的 test 那条被滤掉,split 与 catalog 对不上)
+- [x] 11.2 `scripts/build_embeddings.py`:评论文本 → item embedding
+      - **改写点**:真做 SVD(SIDA docstring 写 "TF-IDF + 随机 SVD" 但代码里无 SVD,
+        只是随机投影 —— 文档超前于实现)
+      - **改写点**:`--allow-leakage` 真的是闸门(SIDA 同名开关是空的,加不加都退回全量)
+      - **改写点**:防泄漏改用**按 split 精确排除**,不用 `train_time_max` 全局时间截断
+        (后者在 leave_one_out 下无意义,因为 train 跨越整条时间轴)
+      - randomized SVD 而非 `scipy.svds`:ARPACK 在秩亏输入上会 `Fatal Python error:
+        Aborted` 打死解释器,而秩亏在文本覆盖差时完全可能发生
+- [x] 11.3 脚本端到端测试(合成 reviews gz,不需真实数据集)
+- [ ] 11.4 **下载真实 Amazon Beauty 并跑通**(未做:数据未下载)
+
+## 12. 真实路径修复(由 11.3 的测试逼出)
+- [x] 12.1 `sequences.py` 的 `int(user_id)` → 真实 reviewerID 是字符串,整条真实数据
+      路径本是断的。改为不做类型转换,只当不透明分组键
+- [x] 12.2 **根因**:fixture 的 user_id 用 i8,真实数据用字符串 → fixture 声称验证了
+      控制流,却没验证真实数据会走的那条。fixture 改用 `U64` 字符串,与 reviewerID 同型
+
 ## 后续变更(不在本变更内)
-- 真实 Amazon Beauty 入库(`scripts/prepare_amazon.py` + `build_embeddings.py`)
+- 下载真实 Amazon Beauty 数据并入库
 - A/B 对照实验:SIDA 判"好"的 sid_a vs 判"差"的 sid_b,看下游排序是否对得上
+- leave_one_out 与 global_temporal 两个口径都报(前者与文献对话,后者证明严格口径下结论仍成立)
 - 双路融合(RRF / 加权)
 - 粗排 → 精排
 - LLM 语义增强

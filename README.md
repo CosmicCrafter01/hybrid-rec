@@ -25,12 +25,53 @@
 ```bash
 pip install -r requirements.txt
 python scripts/run_foundation_smoke.py    # fixture 冒烟:两路各自跑通
-python -m pytest tests/ -q                # 46 tests
+python -m pytest tests/ -q                # 64 tests
 ```
 
 冒烟脚本跑在 fixture(随机 embedding + 随机交互)上,`is_reportable=False`。
-**fixture 的数字不承载任何结论**,它只证明控制流通了。真实结论需要 `data/cache/`
-下的 Amazon Beauty —— 本机当前无该缓存。
+**fixture 的数字不承载任何结论**,它只证明控制流通了。
+
+## 真实数据
+
+```bash
+# 1. 下载 Amazon 5-core 评论(以 Beauty 为例)到 data/raw/
+#    https://snap.stanford.edu/data/amazon/productGraph/categoryFiles/reviews_Beauty_5.json.gz
+
+# 2. 清洗入库
+python scripts/prepare_amazon.py --input data/raw/reviews_Beauty_5.json.gz
+
+# 3. 构建 item 内容 embedding(TF-IDF + randomized SVD)
+python scripts/build_embeddings.py --input data/cache/amazon_beauty \
+    --raw data/raw/reviews_Beauty_5.json.gz --dim 128
+```
+
+脚本已就绪并有端到端测试(用合成 reviews gz 跑通),**但真实数据集尚未下载**。
+
+### 切分范式
+
+`--split-mode` 两种,都实现了:
+
+- `leave_one_out`(**默认**):每用户最后一次交互作 test、倒数第二作 val。这是
+  TIGER / SASRec / S3Rec 在 Amazon 上的通行切法 —— 默认它,数字才和文献同一口径。
+  **已知缺陷**:存在跨用户时间穿越(A 用户的 test item 可能早于 B 用户的 train item)。
+  全文献都这么做,不代表它没这个毛病;`tests/test_scripts.py` 里有一条测试专门把这个
+  缺陷钉住,免得日后有人拿它的数字当"无泄漏"来吹;
+- `global_temporal`:全局时间轴 70/15/15,无任何穿越,但没有公开数字用这个口径。
+
+两个都跑、都报,是最强的位置:主数字与文献对话,严格口径证明结论不靠穿越。
+
+### 防时间泄漏
+
+item embedding 只用 **train 交互对应的评论文本**构建。这很重要:embedding 会被
+RQ-VAE 编成 SID,而 SID 既是生成器的输入特征又是它的预测目标 —— 若混进 val/test
+期文本,就是用答案的一部分预测答案,指标虚高且极难察觉。
+
+实现上按 `interactions.csv` 的 split 列**精确排除**,而非全局时间截断:后者只在
+`global_temporal` 下成立,`leave_one_out` 的 train 跨越整条时间轴,时间截断毫无意义。
+
+`--allow-leakage` 可以显式关掉这道防线(会写进 `item_embeddings_meta.json` 的
+`leakage_safe=false`,并被 loader 醒目告警)。不加这个开关时,拿不到 train 归属就
+**直接退出** —— 不静默退回全量。
 
 ## 与 semantic-id-audit(SIDA)的关系
 
@@ -67,10 +108,11 @@ backbone 是 GRU 不是 T5。它**不是 "TIGER 复现"**,也不得被这样称�
 
 ## 当前状态
 
-已完成 `openspec/changes/hybrid-rec-foundation`:契约、评测协议、两路召回、SID 层、配置注册表。
+已完成 `openspec/changes/hybrid-rec-foundation`:契约、评测协议、两路召回、SID 层、
+配置注册表、真实数据链路脚本。64 tests。
 
-**尚未做**(各自独立变更):双路融合、粗排/精排、LLM 语义增强、T5 backbone、
-真实 Amazon 数据入库、A/B 对照实验。
+**尚未做**(各自独立变更):下载真实数据并跑出第一批可报数字、A/B 对照实验、
+双路融合、粗排/精排、LLM 语义增强、T5 backbone。
 
 generative 是否需要换 T5,取决于 trie 约束下真实数据上 Recall 的实测量级 ——
 这是经验问题,现在决定就是拍脑袋。

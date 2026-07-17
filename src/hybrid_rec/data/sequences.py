@@ -13,7 +13,7 @@ SID 是 generative 一路的内部表示,由它自己用 `sid_codes[item_ids]` �
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
@@ -61,9 +61,12 @@ def build_sequence_dataset(
     if history_len < 1:
         raise ValueError(f"history_len 必须 >= 1,得到 {history_len}")
 
-    user_rows: Dict[int, List[int]] = {}
+    # user_id 不做类型转换:真实 Amazon 的 reviewerID 是字符串(如 A1YJEY40YUW4SE),
+    # 只有 fixture 曾经用整数。这里只把它当不透明的分组键 —— 任何 int()/str() 强转
+    # 都会在某一侧炸掉,而那一侧多半是真实数据那侧。
+    user_rows: Dict[Any, List[int]] = {}
     for idx in range(n):
-        user_rows.setdefault(int(interactions["user_id"][idx]), []).append(idx)
+        user_rows.setdefault(interactions["user_id"][idx].item(), []).append(idx)
 
     histories: List[np.ndarray] = []
     targets: List[int] = []
