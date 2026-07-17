@@ -1,16 +1,68 @@
-"""SID 层测试:trie 约束、resolver 不作弊、配置注册表。"""
+"""SID 层测试:trie 约束、resolver 不作弊、配置注册表、RQ-VAE 可复现。"""
 from __future__ import annotations
 
 import inspect
 
 import numpy as np
 import pytest
+import torch
 
 from hybrid_rec.data import build_sequence_dataset, prepare_amazon
 from hybrid_rec.retrieval import GenerativeConfig, GenerativeRetriever
 from hybrid_rec.config import available_configs, load_sid_config
 from hybrid_rec.sid import RQVAE, SIDResolver, SIDTrie
 from hybrid_rec.sid.resolver import UNRESOLVED
+
+
+# --- RQ-VAE 可复现(A/B 对照的地基)-----------------------------------------
+
+
+def _small_emb(n=400, d=32, seed=0):
+    rng = np.random.default_rng(seed)
+    e = rng.normal(size=(n, d)).astype(np.float32)
+    return e / np.linalg.norm(e, axis=1, keepdims=True)
+
+
+def test_rqvae_is_deterministic():
+    """同 seed 同输入,RQVAE 两次必出同一码本 —— 否则一切 A/B 对照的差异里都混着随机波动。
+
+    非确定性曾有两个来源:①__init__ 参数初始化未 seed(encoder MLP/codebooks 在构造时
+    用全局 RNG);②CPU 多线程浮点归约顺序。①已由 __init__ 里的 seed 修复;②在这里强制
+    单线程隔离,以断言 ①的修复确实生效。这条测试就是当初那个"同 seed 跑出不同码本"bug 的墓碑。
+    """
+    old = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        emb = _small_emb()
+
+        def run():
+            rq = RQVAE(in_dim=32, latent_dim=16, codebook_size=64, n_levels=3, identity_encoder=False)
+            rq.fit(emb, epochs=8, seed=42)
+            return rq.assign_ids(emb)
+
+        a, b = run(), run()
+        assert np.array_equal(a, b), "同 seed 同输入必须出同一码本"
+    finally:
+        torch.set_num_threads(old)
+
+
+def test_rqvae_init_seed_actually_matters():
+    """不同 __init__ seed 应产生不同码本 —— 否则 seed 参数是摆设,'修复'只是碰巧一致。"""
+    old = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        emb = _small_emb()
+
+        def run(init_seed):
+            rq = RQVAE(in_dim=32, latent_dim=16, codebook_size=64, n_levels=3,
+                       identity_encoder=False, seed=init_seed)
+            rq.fit(emb, epochs=8, seed=42)      # 训练 seed 固定,只变初始化 seed
+            return rq.assign_ids(emb)
+
+        assert not np.array_equal(run(1), run(2)), \
+            "不同初始化 seed 却出同一码本 —— seed 没有真正作用于参数初始化"
+    finally:
+        torch.set_num_threads(old)
 
 
 # --- trie ------------------------------------------------------------------

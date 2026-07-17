@@ -85,8 +85,22 @@
 - [x] 12.2 **根因**:fixture 的 user_id 用 i8,真实数据用字符串 → fixture 声称验证了
       控制流,却没验证真实数据会走的那条。fixture 改用 `U64` 字符串,与 reviewerID 同型
 
+## 13. 可复现性修复(A/B 对照的地基;由真实数据报告暴露)
+- [x] 13.1 **诊断**:真实数据上"同 sid_a 同 seed 跑出不同码本"。定位到两个来源:
+      ①`RQVAE.__init__` 参数初始化未 seed(seed 只在 fit,而 encoder MLP/codebooks
+      在构造时用全局 RNG)②CPU intra-op 多线程的浮点归约顺序。
+      **报告的诊断错了**:它归因为"torch 后端原子加顺序"(那是 CUDA 归约),
+      开的药 `torch.use_deterministic_algorithms` 修不了 ①这一半
+- [x] 13.2 `RQVAE.__init__` 加 `seed` 参数,建层前 `torch.manual_seed` → 修 ①
+- [x] 13.3 新增 `src/hybrid_rec/determinism.py`:`set_determinism(seed, single_thread=True)`,
+      实验入口调用。单线程 → 修 ②(实测单线程下 RQVAE 两次出同一码本)
+- [x] 13.4 冒烟脚本入口调用 `set_determinism`,RQVAE 构造传 `seed`
+- [x] 13.5 回归测试:同 seed 两次出同一码本(墓碑)+ 不同 init seed 出不同码本
+      (证明 seed 真作用于参数初始化,不是碰巧一致)
+- [x] 13.6 验证:冒烟脚本两次跑 codebook_usage/recall 逐位一致
+
 ## 后续变更(不在本变更内)
-- 下载真实 Amazon Beauty 数据并入库
+- 下载真实 Amazon Beauty 数据并入库(**当前不在本机**,报告是别处跑的)
 - A/B 对照实验:SIDA 判"好"的 sid_a vs 判"差"的 sid_b,看下游排序是否对得上
 - leave_one_out 与 global_temporal 两个口径都报(前者与文献对话,后者证明严格口径下结论仍成立)
 - 双路融合(RRF / 加权)

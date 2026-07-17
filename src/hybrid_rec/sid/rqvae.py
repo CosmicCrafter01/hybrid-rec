@@ -41,8 +41,16 @@ class RQVAE(nn.Module):
         hidden: int = 64,
         commitment: float = 0.25,
         identity_encoder: bool = False,
+        seed: int = 42,
     ) -> None:
         super().__init__()
+        # 参数初始化必须在建任何层之前 seed。此前 seed 只在 fit() 里设,而 encoder MLP /
+        # codebooks 的随机权重是在这里(__init__)初始化的 —— 于是两次 RQVAE(...) 会拿到
+        # 不同的初始权重,encoder(X) 输出不同,kmeans 冷启的种子点不同,最终码本不同。
+        # 这正是"同 seed 却跑出不同码本"的真凶(不是 torch 原子加顺序 —— 那是 CUDA 归约的事,
+        # 与 CPU 上的参数初始化无关)。见 tests/test_sid.py::test_rqvae_is_deterministic。
+        self.seed = int(seed)
+        torch.manual_seed(self.seed)
         self.codebook_size = int(codebook_size)
         self.n_levels = int(n_levels)
         self.commitment = float(commitment)

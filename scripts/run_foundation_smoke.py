@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from hybrid_rec.config import load_sid_config                       # noqa: E402
 from hybrid_rec.data import build_sequence_dataset, prepare_amazon  # noqa: E402
 from hybrid_rec.evaluation import evaluate                          # noqa: E402
+from hybrid_rec.determinism import set_determinism                  # noqa: E402
 from hybrid_rec.retrieval import DenseConfig, DenseRetriever, GenerativeRetriever  # noqa: E402
 from hybrid_rec.sid import RQVAE, SIDResolver                       # noqa: E402
 
@@ -24,6 +25,9 @@ K = 10
 
 
 def main() -> None:
+    # 固定整条管线的随机性(含 CPU 单线程),否则同 seed 也会跑出不同码本,A/B 对照不稳。
+    set_determinism(seed=42)
+
     prep = prepare_amazon(
         source="fixture", n_items=200, n_users=150, interactions_per_user=12, dim=32, seed=0
     )
@@ -43,6 +47,7 @@ def main() -> None:
         hidden=cfg.rqvae["hidden"],
         commitment=cfg.rqvae["commitment"],
         identity_encoder=cfg.rqvae["identity_encoder"],
+        seed=cfg.rqvae["seed"],   # __init__ 也要 seed,否则参数初始化不确定(见 determinism.py)
     ).fit(
         prep.embeddings,
         epochs=cfg.rqvae["epochs"],
