@@ -21,7 +21,9 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
 
 sys.path.insert(0, str(SCRIPTS))
-from build_embeddings import load_train_review_keys, tfidf_matrix, truncated_svd  # noqa: E402
+from build_embeddings import (  # noqa: E402
+    encode_sbert, load_train_review_keys, tfidf_matrix, truncated_svd,
+)
 from prepare_amazon import split_global_temporal, split_leave_one_out  # noqa: E402
 
 sys.path.insert(0, str(REPO / "src"))
@@ -265,3 +267,28 @@ def test_svd_is_reproducible():
     a = truncated_svd(X, dim=4, seed=7)
     b = truncated_svd(X, dim=4, seed=7)
     assert np.allclose(a, b), "同 seed 必须可复现"
+
+
+# --- sbert 深度 embedding 后端(可选依赖,用 fake encoder 测接口,不下真实模型)-------
+
+
+def test_sbert_normalizes_and_zeros_empty_text():
+    """无 train 文本的 item 必须是零向量(与 tfidf 路径口径一致),非空行 L2 归一。"""
+    corpus = ["good product", "", "nice item"]
+
+    def fake_encoder(texts):
+        return np.array([[3.0, 4.0], [5.0, 5.0], [0.0, 2.0]])   # 每行一个向量
+
+    emb = encode_sbert(corpus, "fake", encoder=fake_encoder)
+    assert np.allclose(emb[1], 0.0), "空文本 item 应为零向量,不该被编成某个平均语义"
+    assert np.allclose(emb[0], [0.6, 0.8]), "非空行应 L2 归一([3,4]/5)"
+    assert abs(np.linalg.norm(emb[2]) - 1.0) < 1e-6
+
+
+def test_sbert_rejects_wrong_shape():
+    """编码结果行数与 corpus 不符必须报错,而不是让错位的 embedding 混进下游。"""
+    def bad_encoder(texts):
+        return np.zeros((2, 4))                                 # 行数不对
+
+    with pytest.raises(ValueError, match="形状异常"):
+        encode_sbert(["a", "b", "c"], "fake", encoder=bad_encoder)

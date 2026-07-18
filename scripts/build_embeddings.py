@@ -59,6 +59,11 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--allow-leakage", action="store_true",
                     help="显式允许用 val/test 期评论构建 embedding(会造成时间泄漏)。"
                          "不加则拿不到 train 归属时直接退出。")
+    ap.add_argument("--method", choices=("tfidf", "sbert"), default="tfidf",
+                    help="embedding 后端。tfidf=词袋+SVD(默认,零外部依赖);"
+                         "sbert=sentence-transformer 深度语义(需 pip install sentence-transformers)")
+    ap.add_argument("--sbert-model", default="all-MiniLM-L6-v2",
+                    help="--method sbert 时的模型名(384 维,轻量,约 80MB)")
     return ap.parse_args()
 
 
@@ -196,6 +201,52 @@ def truncated_svd(X: csr_matrix, dim: int, seed: int, n_iter: int = 5, oversampl
     return (emb / np.where(norms < 1e-9, 1.0, norms)).astype(np.float32)
 
 
+def _zero_empty_and_normalize(emb: np.ndarray, corpus: List[str]) -> np.ndarray:
+    """无 train 文本的 item 置零向量(与 TF-IDF 路径口径一致),再 L2 归一。
+
+    空文本 item 必须是零向量 —— 它没有信息,不该被 sbert 编成某个"平均语义"混进 SID 空间。
+    保持和 tfidf 路径一致,两种后端的下游才可比。
+    """
+    emb = np.asarray(emb, dtype=np.float32).copy()
+    for i, text in enumerate(corpus):
+        if not text.strip():
+            emb[i] = 0.0
+    norms = np.linalg.norm(emb, axis=1, keepdims=True)
+    return (emb / np.where(norms < 1e-9, 1.0, norms)).astype(np.float32)
+
+
+def encode_sbert(corpus: List[str], model_name: str, encoder=None) -> np.ndarray:
+    """用 sentence-transformer 把每个 item 的聚合文本编成深度语义向量。
+
+    动机:TF-IDF 是词袋,Beauty 评论词汇高度同质 → item 挤成一团 → 量化必然大量碰撞
+    (真实数据碰撞率 86%)。深度语义 embedding 能把内容相近但不同的 item 分开,是**唯一
+    直击碰撞根因**的一招(其余改进都在 RQ-VAE 之后)。
+
+    ⚠️ 代价(负担转移):embedding 变强 → SID 变独特 → 生成器命中更难,SID recall 可能
+    不升反降。净效果不确定,**必须用 gen.diagnose 盯 sid_recall / resolver_precision 实测**,
+    不能只看碰撞率降了就宣布胜利。
+
+    encoder 参数仅供测试注入(避免下真实模型);生产走 sentence-transformers。
+    """
+    if encoder is None:
+        try:
+            from sentence_transformers import SentenceTransformer
+        except ImportError as exc:
+            raise ImportError(
+                "--method sbert 需要 sentence-transformers:pip install sentence-transformers。"
+                "不想装就用默认 --method tfidf。"
+            ) from exc
+        model = SentenceTransformer(model_name)
+        encoder = lambda texts: model.encode(  # noqa: E731
+            texts, batch_size=64, show_progress_bar=False,
+            convert_to_numpy=True, normalize_embeddings=False,
+        )
+    emb = np.asarray(encoder(list(corpus)), dtype=np.float32)
+    if emb.ndim != 2 or emb.shape[0] != len(corpus):
+        raise ValueError(f"sbert 编码结果形状异常:{emb.shape},期望 ({len(corpus)}, D)")
+    return _zero_empty_and_normalize(emb, corpus)
+
+
 def main() -> int:
     args = parse_args()
     index_path = os.path.join(args.input, "item_index.json")
@@ -237,9 +288,16 @@ def main() -> int:
               "RQ-VAE 会把它们编到同一个 SID(碰撞)。这不是 bug,但会显著影响结论,"
               "报数时必须说明。")
 
-    X, n_vocab = tfidf_matrix(corpus, args.max_features, args.min_df)
-    print(f"TF-IDF: shape={X.shape} nnz={X.nnz} vocab={n_vocab}")
-    emb = truncated_svd(X, args.dim, args.seed)
+    if args.method == "sbert":
+        print(f"[sbert] 编码 {n_items} 个 item 文本(model={args.sbert_model})...")
+        emb = encode_sbert(corpus, args.sbert_model)
+        method_tag = f"sbert:{args.sbert_model}"
+        print(f"[sbert] 完成 shape={emb.shape}")
+    else:
+        X, n_vocab = tfidf_matrix(corpus, args.max_features, args.min_df)
+        print(f"TF-IDF: shape={X.shape} nnz={X.nnz} vocab={n_vocab}")
+        emb = truncated_svd(X, args.dim, args.seed)
+        method_tag = "tfidf+truncated_svd"
 
     out_path = os.path.join(args.input, "item_embeddings.npy")
     np.save(out_path, emb)
@@ -256,7 +314,7 @@ def main() -> int:
         "dim": int(emb.shape[1]),
         "config_hash": prepared_hash,       # 与 prepared 缓存对齐,防新旧混用
         "leakage_safe": bool(leakage_safe),
-        "method": "tfidf+truncated_svd",
+        "method": method_tag,
         "max_features": int(args.max_features),
         "min_df": int(args.min_df),
         "seed": int(args.seed),
