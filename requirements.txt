@@ -3,3 +3,7 @@ scipy>=1.10
 torch>=2.0
 pyyaml>=6.0
 pytest>=7.0
+
+# 可选(不装不影响核心;各自有 numpy/tfidf 兜底):
+# faiss-cpu           # 服务原型的稠密索引后端(未装退回 numpy 暴力)
+# sentence-transformers  # build_embeddings.py --method sbert 的深度 embedding
