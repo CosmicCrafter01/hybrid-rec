@@ -13,11 +13,14 @@
 """
 from __future__ import annotations
 
-from typing import Dict
+from typing import Dict, Tuple
 
 import numpy as np
 
 from hybrid_rec.retrieval.base import PAD_ITEM
+
+# 分桶名(与 data.popularity_buckets 一致):0=head(热门20%), 1=mid(30%), 2=tail(冷门50%)
+BUCKET_NAMES = {0: "head", 1: "mid", 2: "tail"}
 
 
 def _hit_ranks(item_ids: np.ndarray, targets: np.ndarray, k: int) -> np.ndarray:
@@ -61,3 +64,33 @@ def compute_metrics(item_ids: np.ndarray, targets: np.ndarray, k: int) -> Dict[s
         f"recall_at_{k}": recall_at_k(item_ids, targets, k),
         f"ndcg_at_{k}": ndcg_at_k(item_ids, targets, k),
     }
+
+
+def recall_by_bucket(
+    item_ids: np.ndarray,
+    targets: np.ndarray,
+    item_buckets: np.ndarray,
+    k: int,
+) -> Dict[int, Tuple[float, int]]:
+    """按 **target item 所属的热度桶**分组算 Recall@k —— 诊断模型在哪类 item 上弱。
+
+    动机:碰撞率理论预测冷门(tail)item 最吃亏 —— 它们训练信号少、更容易被挤进大碰撞组、
+    热度消歧也偏向热门。分桶 Recall 是这个预测的直接验证:若 tail 桶 Recall 显著低于
+    head,则"碰撞是 tail 的短板"从推断变成实测。
+
+    参数
+    ----------
+    item_buckets : (n_items,) 每个 item 的桶 id(0=head/1=mid/2=tail,见 popularity_buckets)
+    返回:{bucket_id: (recall, n_queries)} —— 带 n 是因为 tail 桶样本可能少,recall 的
+    可信度要靠 n 判断,不能只看点估计。
+    """
+    if len(targets) == 0:
+        return {}
+    hit = _hit_ranks(item_ids, targets, k) >= 0
+    tgt_bucket = np.asarray(item_buckets, dtype=np.int64)[np.asarray(targets, dtype=np.int64)]
+    out: Dict[int, Tuple[float, int]] = {}
+    for b in np.unique(tgt_bucket):
+        mask = tgt_bucket == b
+        n = int(mask.sum())
+        out[int(b)] = (float(hit[mask].mean()) if n else float("nan"), n)
+    return out
